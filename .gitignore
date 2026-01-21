@@ -54,3 +54,7 @@ memory/
 # Environment files with secrets
 .env
 *.env.local
+-e 
+# Environment files
+*.env
+*.env.*
