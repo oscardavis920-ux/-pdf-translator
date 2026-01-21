@@ -1,6 +1,6 @@
 """
 PDF Translator - Professional PDF Translation Application
-Modular Architecture with OCR and Local Translation Engine
+Uses Gemini AI for translation with visual overlay on original images
 """
 from fastapi import FastAPI, APIRouter, UploadFile, File, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, JSONResponse
@@ -16,22 +16,18 @@ import uuid
 from datetime import datetime, timezone
 import fitz  # PyMuPDF
 import pytesseract
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageDraw, ImageFont, ImageEnhance, ImageFilter
 from langdetect import detect, DetectorFactory
-from pdf2image import convert_from_path, convert_from_bytes
-from reportlab.lib.pagesizes import letter, A4
-from reportlab.pdfgen import canvas
-from reportlab.lib.units import inch
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.lib.colors import black, white
+from pdf2image import convert_from_path
 import io
 import base64
 import asyncio
 import aiofiles
 import tempfile
-import shutil
-import hashlib
+import re
+
+# Emergent integrations for Gemini
+from emergentintegrations.llm.chat import LlmChat, UserMessage
 
 # Seed for consistent language detection
 DetectorFactory.seed = 0
@@ -40,9 +36,9 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 # MongoDB connection
-mongo_url = os.environ['MONGO_URL']
+mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
 client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
+db = client[os.environ.get('DB_NAME', 'pdf_translator')]
 
 # Create directories for file storage
 UPLOAD_DIR = ROOT_DIR / "uploads"
@@ -52,8 +48,11 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
 TEMP_DIR.mkdir(exist_ok=True)
 
+# Emergent LLM Key
+EMERGENT_LLM_KEY = os.environ.get('EMERGENT_LLM_KEY', '')
+
 # Create the main app
-app = FastAPI(title="PDF Translator API", version="1.0.0")
+app = FastAPI(title="PDF Translator API", version="2.0.0")
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
@@ -73,7 +72,7 @@ class TranslationJob(BaseModel):
     filename: str
     source_lang: str = "auto"
     target_lang: str = "en"
-    status: str = "pending"  # pending, processing, completed, failed
+    status: str = "pending"
     progress: int = 0
     total_pages: int = 0
     current_page: int = 0
@@ -87,11 +86,6 @@ class TranslationRequest(BaseModel):
     source_lang: str = "auto"
     target_lang: str = "en"
 
-class LanguageInfo(BaseModel):
-    code: str
-    name: str
-    native_name: str
-
 # ==================== LANGUAGE SUPPORT ====================
 
 SUPPORTED_LANGUAGES = {
@@ -103,29 +97,81 @@ SUPPORTED_LANGUAGES = {
     "ko": {"name": "Korean", "native": "한국어", "tesseract": "kor"},
     "th": {"name": "Thai", "native": "ไทย", "tesseract": "tha"},
     "id": {"name": "Indonesian", "native": "Bahasa Indonesia", "tesseract": "ind"},
-    "auto": {"name": "Auto Detect", "native": "Auto", "tesseract": "eng"}
+    "fr": {"name": "French", "native": "Français", "tesseract": "fra"},
+    "de": {"name": "German", "native": "Deutsch", "tesseract": "deu"},
+    "pt": {"name": "Portuguese", "native": "Português", "tesseract": "por"},
+    "ru": {"name": "Russian", "native": "Русский", "tesseract": "rus"},
+    "ar": {"name": "Arabic", "native": "العربية", "tesseract": "ara"},
+    "hi": {"name": "Hindi", "native": "हिन्दी", "tesseract": "hin"},
+    "vi": {"name": "Vietnamese", "native": "Tiếng Việt", "tesseract": "vie"},
+    "auto": {"name": "Auto Detect", "native": "Auto", "tesseract": "eng+jpn+chi_sim+chi_tra+kor+tha+spa"}
 }
 
-# Simple translation dictionary for demo (will be replaced with argos-translate)
-# This provides basic functionality while argos is being set up
-SIMPLE_TRANSLATIONS = {
-    ("ja", "en"): {
-        "こんにちは": "Hello",
-        "ありがとう": "Thank you",
-        "日本語": "Japanese",
-        "翻訳": "Translation"
-    },
-    ("en", "es"): {
-        "hello": "hola",
-        "thank you": "gracias",
-        "translation": "traducción"
-    }
+LANGUAGE_NAMES = {
+    "ja": "Japanese", "en": "English", "es": "Spanish",
+    "zh-cn": "Simplified Chinese", "zh-tw": "Traditional Chinese",
+    "ko": "Korean", "th": "Thai", "id": "Indonesian",
+    "fr": "French", "de": "German", "pt": "Portuguese",
+    "ru": "Russian", "ar": "Arabic", "hi": "Hindi", "vi": "Vietnamese"
 }
 
-# ==================== MODULE 1: PDF INGESTION ====================
+# ==================== GEMINI TRANSLATION ENGINE ====================
+
+class GeminiTranslator:
+    """Translation engine using Gemini AI via Emergent integrations"""
+    
+    def __init__(self):
+        self.api_key = EMERGENT_LLM_KEY
+        
+    async def translate_text(self, text: str, source_lang: str, target_lang: str) -> str:
+        """Translate text using Gemini AI"""
+        if not text or not text.strip():
+            return text
+            
+        if source_lang == target_lang:
+            return text
+            
+        try:
+            # Get full language names
+            source_name = LANGUAGE_NAMES.get(source_lang, source_lang)
+            target_name = LANGUAGE_NAMES.get(target_lang, target_lang)
+            
+            if source_lang == "auto":
+                source_name = "the detected language"
+            
+            # Create chat instance with Gemini
+            chat = LlmChat(
+                api_key=self.api_key,
+                session_id=f"translate_{uuid.uuid4().hex[:8]}",
+                system_message=f"""You are a professional translator. Translate the given text from {source_name} to {target_name}.
+
+CRITICAL RULES:
+1. Translate ONLY the text content - do not add explanations, notes, or commentary
+2. Preserve the exact formatting: line breaks, paragraphs, bullet points, numbering
+3. Maintain technical terms and proper nouns appropriately
+4. If text contains multiple languages, translate all parts to {target_name}
+5. Keep any special characters, symbols, or formatting markers
+6. Return ONLY the translated text, nothing else"""
+            ).with_model("gemini", "gemini-2.0-flash")
+            
+            # Send translation request
+            user_message = UserMessage(text=f"Translate this text:\n\n{text}")
+            response = await chat.send_message(user_message)
+            
+            return response.strip() if response else text
+            
+        except Exception as e:
+            logger.error(f"Gemini translation error: {e}")
+            # Return original text if translation fails
+            return text
+
+# Global translator instance
+translator = GeminiTranslator()
+
+# ==================== PDF PROCESSING MODULES ====================
 
 class PDFIngestor:
-    """Universal PDF Ingestion Module - Accepts any PDF without failing"""
+    """Universal PDF Ingestion - handles any PDF type"""
     
     @staticmethod
     async def load_pdf(file_path: str) -> Dict[str, Any]:
@@ -148,7 +194,7 @@ class PDFIngestor:
                 
                 page_data = {
                     "page_number": page_num + 1,
-                    "has_text": len(text.strip()) > 0,
+                    "has_text": len(text.strip()) > 20,
                     "has_images": len(images) > 0,
                     "text_length": len(text),
                     "image_count": len(images),
@@ -163,8 +209,9 @@ class PDFIngestor:
                     
                 analysis["page_info"].append(page_data)
             
-            # Determine if PDF is scanned (images but no text)
-            analysis["is_scanned"] = analysis["has_images"] and not analysis["has_text"]
+            # Scanned = has images but minimal text
+            total_text = sum(p["text_length"] for p in analysis["page_info"])
+            analysis["is_scanned"] = analysis["has_images"] and total_text < 100
             
             doc.close()
             return analysis
@@ -175,67 +222,29 @@ class PDFIngestor:
     
     @staticmethod
     def extract_page_as_image(file_path: str, page_num: int, dpi: int = 200) -> Image.Image:
-        """Extract a single page as an image for OCR"""
+        """Extract a single page as an image"""
         try:
             images = convert_from_path(file_path, first_page=page_num, last_page=page_num, dpi=dpi)
             if images:
                 return images[0]
-            raise Exception("No image generated")
         except Exception as e:
-            logger.error(f"Error extracting page {page_num} as image: {e}")
-            # Fallback using PyMuPDF
-            doc = fitz.open(file_path)
-            page = doc[page_num - 1]
-            mat = fitz.Matrix(dpi/72, dpi/72)
-            pix = page.get_pixmap(matrix=mat)
-            img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-            doc.close()
-            return img
+            logger.warning(f"pdf2image failed: {e}, using PyMuPDF fallback")
+        
+        # Fallback using PyMuPDF
+        doc = fitz.open(file_path)
+        page = doc[page_num - 1]
+        mat = fitz.Matrix(dpi/72, dpi/72)
+        pix = page.get_pixmap(matrix=mat)
+        img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+        doc.close()
+        return img
 
-# ==================== MODULE 2: RECOVERY & NORMALIZATION ====================
-
-class PDFNormalizer:
-    """Recovery and Normalization Module - Handles corrupted/damaged PDFs"""
-    
-    @staticmethod
-    async def normalize_pdf(file_path: str) -> str:
-        """Attempt to repair and normalize a PDF"""
-        try:
-            doc = fitz.open(file_path)
-            
-            # Create a new clean PDF
-            normalized_path = str(TEMP_DIR / f"normalized_{uuid.uuid4().hex}.pdf")
-            new_doc = fitz.open()
-            
-            for page_num in range(len(doc)):
-                try:
-                    page = doc[page_num]
-                    new_page = new_doc.new_page(width=page.rect.width, height=page.rect.height)
-                    new_page.show_pdf_page(new_page.rect, doc, page_num)
-                except Exception as page_error:
-                    logger.warning(f"Error processing page {page_num + 1}: {page_error}")
-                    # Create blank page if original fails
-                    new_doc.new_page()
-            
-            new_doc.save(normalized_path)
-            new_doc.close()
-            doc.close()
-            
-            return normalized_path
-            
-        except Exception as e:
-            logger.error(f"Error normalizing PDF: {e}")
-            return file_path  # Return original if normalization fails
-
-# ==================== MODULE 3: OCR OPTIMIZER ====================
-
-class OCROptimizer:
-    """Visual Preprocessing Module - Prepares images for high-precision OCR"""
+class OCRProcessor:
+    """OCR processing with preprocessing for better accuracy"""
     
     @staticmethod
     def preprocess_image(image: Image.Image) -> Image.Image:
-        """Apply preprocessing to improve OCR accuracy"""
-        # Convert to RGB if necessary
+        """Preprocess image for better OCR results"""
         if image.mode != 'RGB':
             image = image.convert('RGB')
         
@@ -250,200 +259,254 @@ class OCROptimizer:
         enhancer = ImageEnhance.Sharpness(enhanced)
         enhanced = enhancer.enhance(2.0)
         
-        # Apply slight blur to reduce noise
-        enhanced = enhanced.filter(ImageFilter.MedianFilter(size=3))
-        
-        # Binarize (convert to black and white)
-        threshold = 140
-        enhanced = enhanced.point(lambda x: 255 if x > threshold else 0, mode='1')
-        
         return enhanced.convert('RGB')
     
     @staticmethod
-    def deskew_image(image: Image.Image) -> Image.Image:
-        """Correct image skew/rotation"""
-        # Simple implementation - for production, use more sophisticated deskew
-        return image
-
-# ==================== MODULE 4: MULTILINGUAL OCR ====================
-
-class MultilingualOCR:
-    """Multilingual OCR Module - Extracts text from images using Tesseract"""
-    
-    @staticmethod
     def get_tesseract_lang(lang_code: str) -> str:
-        """Convert language code to Tesseract language code"""
+        """Get Tesseract language code"""
         lang_map = {
-            "ja": "jpn",
-            "en": "eng",
-            "es": "spa",
-            "zh-cn": "chi_sim",
-            "zh-tw": "chi_tra",
-            "ko": "kor",
-            "th": "tha",
-            "id": "ind",
+            "ja": "jpn", "en": "eng", "es": "spa",
+            "zh-cn": "chi_sim", "zh-tw": "chi_tra",
+            "ko": "kor", "th": "tha", "id": "ind",
+            "fr": "fra", "de": "deu", "pt": "por",
+            "ru": "rus", "ar": "ara", "hi": "hin", "vi": "vie",
             "auto": "eng+jpn+chi_sim+chi_tra+kor+tha+spa"
         }
         return lang_map.get(lang_code, "eng")
     
     @staticmethod
-    def extract_text(image: Image.Image, lang: str = "auto") -> str:
-        """Extract text from image using Tesseract OCR"""
+    def extract_text_with_positions(image: Image.Image, lang: str = "auto") -> List[Dict]:
+        """Extract text with bounding boxes for overlay"""
         try:
-            tesseract_lang = MultilingualOCR.get_tesseract_lang(lang)
+            tesseract_lang = OCRProcessor.get_tesseract_lang(lang)
             
-            # Configure Tesseract
-            config = '--psm 6 --oem 3'  # Page segmentation mode: uniform block of text
+            # Get detailed OCR data with positions
+            data = pytesseract.image_to_data(
+                image, 
+                lang=tesseract_lang, 
+                output_type=pytesseract.Output.DICT,
+                config='--psm 6'
+            )
             
-            text = pytesseract.image_to_string(image, lang=tesseract_lang, config=config)
+            # Group words into lines/blocks
+            blocks = []
+            current_block = {"text": "", "bbox": None, "conf": 0}
+            prev_block_num = -1
+            
+            for i in range(len(data['text'])):
+                text = data['text'][i].strip()
+                conf = int(data['conf'][i]) if data['conf'][i] != '-1' else 0
+                block_num = data['block_num'][i]
+                
+                if text and conf > 30:  # Filter low confidence
+                    x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
+                    
+                    if block_num != prev_block_num and current_block["text"]:
+                        blocks.append(current_block)
+                        current_block = {"text": "", "bbox": None, "conf": 0}
+                    
+                    if current_block["bbox"] is None:
+                        current_block["bbox"] = [x, y, x + w, y + h]
+                    else:
+                        current_block["bbox"][0] = min(current_block["bbox"][0], x)
+                        current_block["bbox"][1] = min(current_block["bbox"][1], y)
+                        current_block["bbox"][2] = max(current_block["bbox"][2], x + w)
+                        current_block["bbox"][3] = max(current_block["bbox"][3], y + h)
+                    
+                    current_block["text"] += text + " "
+                    current_block["conf"] = max(current_block["conf"], conf)
+                    prev_block_num = block_num
+            
+            if current_block["text"]:
+                blocks.append(current_block)
+            
+            return blocks
+            
+        except Exception as e:
+            logger.error(f"OCR error: {e}")
+            return []
+    
+    @staticmethod
+    def extract_text(image: Image.Image, lang: str = "auto") -> str:
+        """Extract plain text from image"""
+        try:
+            tesseract_lang = OCRProcessor.get_tesseract_lang(lang)
+            text = pytesseract.image_to_string(image, lang=tesseract_lang, config='--psm 6')
             return text.strip()
-            
         except Exception as e:
             logger.error(f"OCR error: {e}")
             return ""
 
-# ==================== MODULE 5: LANGUAGE DETECTION ====================
-
 class LanguageDetector:
-    """Language Detection Module - Identifies document languages"""
+    """Detect language from text"""
     
     @staticmethod
     def detect_language(text: str) -> str:
-        """Detect the language of given text"""
         if not text or len(text.strip()) < 10:
             return "auto"
         
         try:
             detected = detect(text)
-            
-            # Map detected language to our supported codes
             lang_map = {
-                "ja": "ja",
-                "en": "en",
-                "es": "es",
-                "zh-cn": "zh-cn",
-                "zh-tw": "zh-tw",
-                "ko": "ko",
-                "th": "th",
-                "id": "id"
+                "ja": "ja", "en": "en", "es": "es",
+                "zh-cn": "zh-cn", "zh-tw": "zh-tw", "zh": "zh-cn",
+                "ko": "ko", "th": "th", "id": "id",
+                "fr": "fr", "de": "de", "pt": "pt",
+                "ru": "ru", "ar": "ar", "hi": "hi", "vi": "vi"
             }
-            
             return lang_map.get(detected, detected)
-            
-        except Exception as e:
-            logger.warning(f"Language detection failed: {e}")
+        except:
             return "auto"
 
-# ==================== MODULE 6: TRANSLATION ENGINE ====================
-
-class TranslationEngine:
-    """Contextual Translation Module - Local open-source translation"""
-    
-    @staticmethod
-    def translate_text(text: str, source_lang: str, target_lang: str) -> str:
-        """
-        Translate text using local translation.
-        Currently using a simple fallback; will integrate argos-translate.
-        """
-        if not text or source_lang == target_lang:
-            return text
-        
-        # For now, return text with translation marker
-        # This will be replaced with actual translation engine
-        try:
-            # Placeholder translation logic
-            # In production, this would use argos-translate or similar
-            lines = text.split('\n')
-            translated_lines = []
-            
-            for line in lines:
-                if line.strip():
-                    # Mark as translated (placeholder)
-                    translated_lines.append(f"{line}")
-                else:
-                    translated_lines.append(line)
-            
-            return '\n'.join(translated_lines)
-            
-        except Exception as e:
-            logger.error(f"Translation error: {e}")
-            return text
-
-# ==================== MODULE 7: PDF RECONSTRUCTION ====================
-
 class PDFReconstructor:
-    """PDF Reconstruction Module - Creates translated PDF"""
+    """Create translated PDF with text overlaid on original images"""
     
     @staticmethod
-    async def create_translated_pdf(
+    def get_font(size: int = 12):
+        """Get a font that supports multiple languages"""
+        font_paths = [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        ]
+        
+        for font_path in font_paths:
+            if os.path.exists(font_path):
+                try:
+                    return ImageFont.truetype(font_path, size)
+                except:
+                    continue
+        
+        return ImageFont.load_default()
+    
+    @staticmethod
+    def draw_text_box(draw: ImageDraw, text: str, bbox: List[int], font, 
+                      bg_color=(255, 255, 255, 230), text_color=(0, 0, 0)):
+        """Draw translated text in a box over the original position"""
+        x1, y1, x2, y2 = bbox
+        box_width = x2 - x1
+        box_height = y2 - y1
+        
+        # Add padding
+        padding = 4
+        x1 -= padding
+        y1 -= padding
+        x2 += padding
+        y2 += padding
+        
+        # Draw semi-transparent background
+        draw.rectangle([x1, y1, x2, y2], fill=bg_color)
+        
+        # Draw text with word wrapping
+        words = text.split()
+        lines = []
+        current_line = ""
+        
+        for word in words:
+            test_line = current_line + " " + word if current_line else word
+            try:
+                bbox_test = draw.textbbox((0, 0), test_line, font=font)
+                text_width = bbox_test[2] - bbox_test[0]
+            except:
+                text_width = len(test_line) * 8
+            
+            if text_width <= box_width - 2 * padding:
+                current_line = test_line
+            else:
+                if current_line:
+                    lines.append(current_line)
+                current_line = word
+        
+        if current_line:
+            lines.append(current_line)
+        
+        # Draw each line
+        y_offset = y1 + padding
+        line_height = (box_height - 2 * padding) / max(len(lines), 1)
+        
+        for line in lines:
+            draw.text((x1 + padding, y_offset), line, font=font, fill=text_color)
+            y_offset += line_height
+    
+    @staticmethod
+    async def create_translated_pdf_with_overlay(
         original_path: str,
-        translated_texts: List[Dict[str, Any]],
+        page_translations: List[Dict],
         output_path: str
     ) -> str:
-        """Create a new PDF with translated text"""
+        """Create PDF with translated text overlaid on original images"""
         try:
-            original_doc = fitz.open(original_path)
+            doc = fitz.open(original_path)
+            output_doc = fitz.open()
             
-            # Create new PDF with translated content
-            c = canvas.Canvas(output_path, pagesize=A4)
-            
-            for page_data in translated_texts:
+            for page_data in page_translations:
                 page_num = page_data["page_number"]
-                text = page_data["translated_text"]
+                translated_blocks = page_data.get("translated_blocks", [])
                 
-                # Get original page dimensions
-                orig_page = original_doc[page_num - 1]
-                width = orig_page.rect.width
-                height = orig_page.rect.height
+                # Get original page as image
+                original_page = doc[page_num - 1]
+                dpi = 150
+                mat = fitz.Matrix(dpi/72, dpi/72)
+                pix = original_page.get_pixmap(matrix=mat)
                 
-                # Set page size
-                c.setPageSize((width, height))
+                # Convert to PIL Image
+                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                draw = ImageDraw.Draw(img, 'RGBA')
                 
-                # Draw translated text
-                c.setFont("Helvetica", 10)
-                c.setFillColor(black)
+                # Get appropriate font size based on image
+                base_font_size = max(10, int(pix.height / 80))
+                font = PDFReconstructor.get_font(base_font_size)
                 
-                # Split text into lines and draw
-                y = height - 50
-                for line in text.split('\n'):
-                    if y < 50:
-                        c.showPage()
-                        c.setPageSize((width, height))
-                        y = height - 50
-                    
-                    # Handle long lines
-                    if len(line) > 80:
-                        words = line.split()
-                        current_line = ""
-                        for word in words:
-                            if len(current_line + word) < 80:
-                                current_line += word + " "
-                            else:
-                                c.drawString(50, y, current_line.strip())
-                                y -= 14
-                                current_line = word + " "
-                        if current_line:
-                            c.drawString(50, y, current_line.strip())
-                            y -= 14
-                    else:
-                        c.drawString(50, y, line)
-                        y -= 14
+                # Scale factor for coordinates (OCR was done at 200 DPI, we're at 150)
+                scale = dpi / 200
                 
-                c.showPage()
+                # Draw translated text blocks
+                for block in translated_blocks:
+                    if block.get("translated_text") and block.get("bbox"):
+                        bbox = block["bbox"]
+                        # Scale bbox coordinates
+                        scaled_bbox = [int(coord * scale) for coord in bbox]
+                        
+                        PDFReconstructor.draw_text_box(
+                            draw,
+                            block["translated_text"],
+                            scaled_bbox,
+                            font,
+                            bg_color=(255, 255, 255, 220),
+                            text_color=(0, 0, 0)
+                        )
+                
+                # Convert back to PDF page
+                img_bytes = io.BytesIO()
+                img.save(img_bytes, format='PNG', quality=95)
+                img_bytes.seek(0)
+                
+                # Create new page with the overlaid image
+                new_page = output_doc.new_page(
+                    width=original_page.rect.width,
+                    height=original_page.rect.height
+                )
+                
+                # Insert the image
+                rect = new_page.rect
+                new_page.insert_image(rect, stream=img_bytes.getvalue())
             
-            c.save()
-            original_doc.close()
+            # Save the output PDF
+            output_doc.save(output_path)
+            output_doc.close()
+            doc.close()
             
             return output_path
             
         except Exception as e:
             logger.error(f"PDF reconstruction error: {e}")
-            raise HTTPException(status_code=500, detail=f"Failed to create translated PDF: {str(e)}")
+            raise
 
 # ==================== BACKGROUND TRANSLATION TASK ====================
 
 async def process_translation(job_id: str, file_path: str, source_lang: str, target_lang: str):
-    """Background task to process PDF translation"""
+    """Background task to process PDF translation with overlay"""
     try:
         # Update job status
         await db.translation_jobs.update_one(
@@ -451,7 +514,7 @@ async def process_translation(job_id: str, file_path: str, source_lang: str, tar
             {"$set": {"status": "processing", "progress": 5}}
         )
         
-        # Module 1: Ingest PDF
+        # Analyze PDF
         logger.info(f"Job {job_id}: Analyzing PDF...")
         analysis = await PDFIngestor.load_pdf(file_path)
         total_pages = analysis["total_pages"]
@@ -461,61 +524,69 @@ async def process_translation(job_id: str, file_path: str, source_lang: str, tar
             {"$set": {"total_pages": total_pages, "progress": 10}}
         )
         
-        # Module 2: Normalize if needed
-        logger.info(f"Job {job_id}: Normalizing PDF...")
-        normalized_path = await PDFNormalizer.normalize_pdf(file_path)
-        
-        await db.translation_jobs.update_one(
-            {"id": job_id},
-            {"$set": {"progress": 15}}
-        )
-        
-        # Process each page
-        translated_pages = []
+        page_translations = []
         
         for page_num in range(1, total_pages + 1):
             try:
                 logger.info(f"Job {job_id}: Processing page {page_num}/{total_pages}")
                 
                 # Extract page as image
-                page_image = PDFIngestor.extract_page_as_image(normalized_path, page_num)
+                page_image = PDFIngestor.extract_page_as_image(file_path, page_num, dpi=200)
                 
-                # Module 3: Preprocess image
-                preprocessed = OCROptimizer.preprocess_image(page_image)
+                # Preprocess for OCR
+                preprocessed = OCRProcessor.preprocess_image(page_image)
                 
-                # Check if page has text directly (not scanned)
-                doc = fitz.open(normalized_path)
+                # Check for embedded text first
+                doc = fitz.open(file_path)
                 page = doc[page_num - 1]
-                direct_text = page.get_text()
+                embedded_text = page.get_text()
                 doc.close()
                 
-                # Use direct text if available, otherwise OCR
-                if len(direct_text.strip()) > 20:
-                    extracted_text = direct_text
+                # Get text blocks with positions
+                if len(embedded_text.strip()) > 50:
+                    # Use embedded text - extract with positions for overlay
+                    text_blocks = OCRProcessor.extract_text_with_positions(preprocessed, source_lang)
+                    full_text = embedded_text
                 else:
-                    # Module 4: OCR
-                    extracted_text = MultilingualOCR.extract_text(preprocessed, source_lang)
+                    # Use OCR
+                    text_blocks = OCRProcessor.extract_text_with_positions(preprocessed, source_lang)
+                    full_text = " ".join([b["text"] for b in text_blocks])
                 
-                # Module 5: Detect language if auto
-                if source_lang == "auto" and extracted_text:
-                    detected_lang = LanguageDetector.detect_language(extracted_text)
-                    logger.info(f"Job {job_id}: Detected language: {detected_lang}")
+                # Detect language if auto
+                detected_lang = source_lang
+                if source_lang == "auto" and full_text:
+                    detected_lang = LanguageDetector.detect_language(full_text)
+                    logger.info(f"Job {job_id}: Page {page_num} detected language: {detected_lang}")
                 
-                # Module 6: Translate
-                translated_text = TranslationEngine.translate_text(
-                    extracted_text,
-                    source_lang if source_lang != "auto" else "auto",
-                    target_lang
-                )
+                # Translate each text block
+                translated_blocks = []
+                for block in text_blocks:
+                    if block["text"].strip():
+                        translated_text = await translator.translate_text(
+                            block["text"].strip(),
+                            detected_lang,
+                            target_lang
+                        )
+                        translated_blocks.append({
+                            "original_text": block["text"],
+                            "translated_text": translated_text,
+                            "bbox": block["bbox"],
+                            "confidence": block["conf"]
+                        })
                 
-                translated_pages.append({
+                # Also translate full page text for reference
+                full_translated = await translator.translate_text(full_text, detected_lang, target_lang)
+                
+                page_translations.append({
                     "page_number": page_num,
-                    "original_text": extracted_text,
-                    "translated_text": translated_text
+                    "original_text": full_text,
+                    "translated_text": full_translated,
+                    "translated_blocks": translated_blocks,
+                    "detected_language": detected_lang
                 })
                 
                 # Update progress
-                progress = 15 + int((page_num / total_pages) * 75)
+                progress = 10 + int((page_num / total_pages) * 80)
                 await db.translation_jobs.update_one(
                     {"id": job_id},
                     {"$set": {"current_page": page_num, "progress": progress}}
@@ -523,27 +594,31 @@ async def process_translation(job_id: str, file_path: str, source_lang: str, tar
                 
             except Exception as page_error:
                 logger.error(f"Job {job_id}: Error on page {page_num}: {page_error}")
-                translated_pages.append({
+                page_translations.append({
                     "page_number": page_num,
                     "original_text": "",
-                    "translated_text": f"[Error processing page {page_num}]"
+                    "translated_text": f"[Error processing page {page_num}]",
+                    "translated_blocks": [],
+                    "detected_language": source_lang
                 })
         
-        # Module 7: Reconstruct PDF
-        logger.info(f"Job {job_id}: Reconstructing translated PDF...")
+        # Create translated PDF with overlay
+        logger.info(f"Job {job_id}: Creating translated PDF with overlay...")
         output_filename = f"translated_{job_id}.pdf"
         output_path = str(OUTPUT_DIR / output_filename)
         
-        await PDFReconstructor.create_translated_pdf(
-            normalized_path,
-            translated_pages,
+        await PDFReconstructor.create_translated_pdf_with_overlay(
+            file_path,
+            page_translations,
             output_path
         )
         
-        # Store translated pages data
-        await db.translation_pages.insert_many([
-            {"job_id": job_id, **page} for page in translated_pages
-        ])
+        # Store page data
+        for page_data in page_translations:
+            await db.translation_pages.insert_one({
+                "job_id": job_id,
+                **{k: v for k, v in page_data.items() if k != "translated_blocks"}
+            })
         
         # Update job as completed
         await db.translation_jobs.update_one(
@@ -576,7 +651,7 @@ async def process_translation(job_id: str, file_path: str, source_lang: str, tar
 
 @api_router.get("/")
 async def root():
-    return {"message": "PDF Translator API v1.0", "status": "operational"}
+    return {"message": "PDF Translator API v2.0", "status": "operational", "engine": "Gemini AI"}
 
 @api_router.get("/languages")
 async def get_languages():
@@ -598,10 +673,7 @@ async def upload_pdf(
     if not file.filename.lower().endswith('.pdf'):
         raise HTTPException(status_code=400, detail="Only PDF files are accepted")
     
-    # Generate unique job ID
     job_id = str(uuid.uuid4())
-    
-    # Save uploaded file
     file_path = str(UPLOAD_DIR / f"{job_id}_{file.filename}")
     
     try:
@@ -623,7 +695,6 @@ async def upload_pdf(
             original_pdf_path=file_path
         )
         
-        # Store in database
         job_dict = job.model_dump()
         job_dict['created_at'] = job_dict['created_at'].isoformat()
         await db.translation_jobs.insert_one(job_dict)
@@ -637,7 +708,7 @@ async def upload_pdf(
             "total_pages": analysis["total_pages"],
             "analysis": analysis,
             "status": "pending",
-            "message": "PDF uploaded successfully. Translation started."
+            "message": "PDF uploaded. Translation started with Gemini AI."
         }
         
     except Exception as e:
@@ -648,117 +719,66 @@ async def upload_pdf(
 async def get_job_status(job_id: str):
     """Get translation job status"""
     job = await db.translation_jobs.find_one({"id": job_id}, {"_id": 0})
-    
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    
     return job
 
 @api_router.get("/job/{job_id}/pages")
 async def get_translated_pages(job_id: str):
     """Get translated pages for a job"""
-    pages = await db.translation_pages.find(
-        {"job_id": job_id},
-        {"_id": 0}
-    ).to_list(1000)
-    
+    pages = await db.translation_pages.find({"job_id": job_id}, {"_id": 0}).to_list(1000)
     return {"job_id": job_id, "pages": pages}
 
 @api_router.get("/job/{job_id}/pdf/original")
 async def get_original_pdf(job_id: str):
     """Get the original PDF file"""
     job = await db.translation_jobs.find_one({"id": job_id}, {"_id": 0})
-    
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    
     if not job.get("original_pdf_path"):
         raise HTTPException(status_code=404, detail="Original PDF not found")
-    
-    return FileResponse(
-        job["original_pdf_path"],
-        media_type="application/pdf",
-        filename=job.get("filename", "original.pdf")
-    )
+    return FileResponse(job["original_pdf_path"], media_type="application/pdf", filename=job.get("filename", "original.pdf"))
 
 @api_router.get("/job/{job_id}/pdf/translated")
 async def get_translated_pdf(job_id: str):
     """Get the translated PDF file"""
     job = await db.translation_jobs.find_one({"id": job_id}, {"_id": 0})
-    
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    
     if job.get("status") != "completed":
         raise HTTPException(status_code=400, detail="Translation not completed yet")
-    
     if not job.get("translated_pdf_path"):
         raise HTTPException(status_code=404, detail="Translated PDF not found")
-    
-    return FileResponse(
-        job["translated_pdf_path"],
-        media_type="application/pdf",
-        filename=f"translated_{job.get('filename', 'document.pdf')}"
-    )
-
-@api_router.get("/job/{job_id}/page/{page_num}/image")
-async def get_page_image(job_id: str, page_num: int):
-    """Get a specific page as an image (base64)"""
-    job = await db.translation_jobs.find_one({"id": job_id}, {"_id": 0})
-    
-    if not job:
-        raise HTTPException(status_code=404, detail="Job not found")
-    
-    try:
-        file_path = job["original_pdf_path"]
-        image = PDFIngestor.extract_page_as_image(file_path, page_num, dpi=150)
-        
-        # Convert to base64
-        buffer = io.BytesIO()
-        image.save(buffer, format="PNG")
-        img_str = base64.b64encode(buffer.getvalue()).decode()
-        
-        return {"page": page_num, "image": f"data:image/png;base64,{img_str}"}
-        
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to get page image: {str(e)}")
+    return FileResponse(job["translated_pdf_path"], media_type="application/pdf", filename=f"translated_{job.get('filename', 'document.pdf')}")
 
 @api_router.get("/jobs")
 async def list_jobs(limit: int = 20, skip: int = 0):
     """List all translation jobs"""
-    jobs = await db.translation_jobs.find(
-        {},
-        {"_id": 0}
-    ).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
-    
+    jobs = await db.translation_jobs.find({}, {"_id": 0}).sort("created_at", -1).skip(skip).limit(limit).to_list(limit)
     total = await db.translation_jobs.count_documents({})
-    
     return {"jobs": jobs, "total": total, "limit": limit, "skip": skip}
 
 @api_router.delete("/job/{job_id}")
 async def delete_job(job_id: str):
-    """Delete a translation job and associated files"""
+    """Delete a translation job"""
     job = await db.translation_jobs.find_one({"id": job_id}, {"_id": 0})
-    
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
     
-    # Delete files
     try:
         if job.get("original_pdf_path") and os.path.exists(job["original_pdf_path"]):
             os.remove(job["original_pdf_path"])
         if job.get("translated_pdf_path") and os.path.exists(job["translated_pdf_path"]):
             os.remove(job["translated_pdf_path"])
     except Exception as e:
-        logger.warning(f"Error deleting files for job {job_id}: {e}")
+        logger.warning(f"Error deleting files: {e}")
     
-    # Delete from database
     await db.translation_jobs.delete_one({"id": job_id})
     await db.translation_pages.delete_many({"job_id": job_id})
     
-    return {"message": "Job deleted successfully", "job_id": job_id}
+    return {"message": "Job deleted", "job_id": job_id}
 
-# Include the router in the main app
+# Include router and middleware
 app.include_router(api_router)
 
 app.add_middleware(
