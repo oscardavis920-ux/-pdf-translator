@@ -32,11 +32,8 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Document, Page, pdfjs } from "react-pdf";
 
-// Configure PDF.js worker - use exact version match
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-  'pdfjs-dist/build/pdf.worker.min.mjs',
-  import.meta.url,
-).toString();
+// Configure PDF.js worker using legacy approach for compatibility
+pdfjs.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjs.version}/legacy/build/pdf.worker.min.mjs`;
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 const API = `${BACKEND_URL}/api`;
