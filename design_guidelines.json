@@ -1,0 +1,129 @@
+{
+  "identity": {
+    "name": "E1: The Anti-AI Designer",
+    "archetype": "Futuristic Gaming / Sci-Fi (Archetype 7: Electric & Neon)",
+    "mission": "Create a professional PDF translation tool that feels like a high-end sci-fi game interface (HUD).",
+    "principles": [
+      "Fusion: Gaming HUD aesthetics + Professional Productivity Tools",
+      "Emotion: Power, Precision, Speed",
+      "Content: Data is beautiful. The PDF is the hero.",
+      "Contrast: Deep void backgrounds vs. Laser-sharp neon accents"
+    ]
+  },
+  "typography": {
+    "primary_font": "Rajdhani",
+    "secondary_font": "JetBrains Mono",
+    "body_font": "Inter",
+    "import_url": "https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&family=Rajdhani:wght@500;600;700&display=swap",
+    "usage": {
+      "headings": "font-rajdhani font-bold tracking-wide uppercase",
+      "subheadings": "font-rajdhani font-semibold tracking-wider text-accent",
+      "body": "font-inter text-base leading-relaxed text-gray-300",
+      "code_data": "font-mono text-sm text-cyan-400"
+    }
+  },
+  "colors": {
+    "theme": "dark",
+    "palette": {
+      "background": "#030304",
+      "surface": "#0A0A0C",
+      "surface_highlight": "#131316",
+      "primary": "#00F0FF",
+      "primary_glow": "0 0 20px rgba(0, 240, 255, 0.5)",
+      "secondary": "#7000FF",
+      "accent": "#39FF14",
+      "text_primary": "#EDEDED",
+      "text_secondary": "#9CA3AF",
+      "border": "rgba(255, 255, 255, 0.1)",
+      "border_active": "rgba(0, 240, 255, 0.5)"
+    },
+    "tailwind_config_extension": {
+      "colors": {
+        "neon-blue": "#00F0FF",
+        "neon-purple": "#7000FF",
+        "neon-green": "#39FF14",
+        "void": "#030304",
+        "panel": "#0A0A0C"
+      },
+      "boxShadow": {
+        "neon": "0 0 5px theme('colors.neon-blue'), 0 0 20px theme('colors.neon-blue')",
+        "neon-hover": "0 0 10px theme('colors.neon-blue'), 0 0 40px theme('colors.neon-blue')"
+      }
+    }
+  },
+  "layout": {
+    "strategy": "Bento Grid (Mode B: High Density)",
+    "container_style": "max-w-[1920px] mx-auto p-4 md:p-6 h-screen overflow-hidden flex flex-col",
+    "split_view": {
+      "left_panel": "w-1/2 h-full border-r border-white/10 bg-panel/50 backdrop-blur-md relative",
+      "right_panel": "w-1/2 h-full bg-panel/30 backdrop-blur-md relative",
+      "resizer": "w-1 bg-neon-blue/50 hover:bg-neon-blue cursor-col-resize transition-colors"
+    },
+    "z_index": {
+      "background": "-1",
+      "content": "10",
+      "overlays": "50",
+      "modals": "100",
+      "toast": "9999"
+    }
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-neon-blue/10 border border-neon-blue text-neon-blue hover:bg-neon-blue hover:text-black transition-all duration-300 uppercase font-rajdhani tracking-widest shadow-[0_0_10px_rgba(0,240,255,0.2)] hover:shadow-neon rounded-none clip-path-chamfer",
+      "secondary": "bg-transparent border border-white/20 text-gray-300 hover:border-white/50 hover:text-white transition-all uppercase font-rajdhani tracking-wider rounded-none",
+      "icon": "p-2 hover:bg-white/10 rounded-none transition-colors text-neon-blue"
+    },
+    "cards": {
+      "style": "bg-panel/80 border border-white/10 backdrop-blur-xl relative overflow-hidden group",
+      "decoration": "before:content-[''] before:absolute before:top-0 before:left-0 before:w-2 before:h-2 before:border-t-2 before:border-l-2 before:border-neon-blue after:content-[''] after:absolute after:bottom-0 after:right-0 after:w-2 after:h-2 after:border-b-2 after:border-r-2 after:border-neon-blue"
+    },
+    "inputs": {
+      "style": "bg-black/50 border-white/10 focus:border-neon-blue focus:ring-1 focus:ring-neon-blue/50 text-white font-mono rounded-none h-10 transition-all placeholder:text-gray-600"
+    },
+    "progress_bar": {
+      "container": "h-1 bg-white/10 w-full overflow-hidden",
+      "fill": "h-full bg-neon-green shadow-[0_0_10px_rgba(57,255,20,0.5)] animate-pulse"
+    }
+  },
+  "visual_enhancers": {
+    "glassmorphism": "backdrop-blur-xl bg-black/40 border border-white/10",
+    "grid_background": "absolute inset-0 bg-[linear-gradient(to_right,#4f4f4f2e_1px,transparent_1px),linear-gradient(to_bottom,#4f4f4f2e_1px,transparent_1px)] bg-[size:4rem_4rem] [mask-image:radial-gradient(ellipse_60%_50%_at_50%_0%,#000_70%,transparent_100%)]",
+    "scanlines": "pointer-events-none fixed inset-0 bg-[linear-gradient(rgba(18,16,16,0)_50%,rgba(0,0,0,0.25)_50%),linear-gradient(90deg,rgba(255,0,0,0.06),rgba(0,255,0,0.02),rgba(0,0,255,0.06))] z-[9999] bg-[length:100%_2px,3px_100%] opacity-20",
+    "animations": {
+      "hover_glow": "transition-shadow duration-300 hover:shadow-[0_0_15px_rgba(0,240,255,0.4)]",
+      "text_glitch": "hover:animate-pulse cursor-pointer"
+    }
+  },
+  "assets": {
+    "icons": "lucide-react",
+    "images": {
+      "background_texture": "https://images.unsplash.com/photo-1648238657521-1dd4706bd3db?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2NzB8MHwxfHNlYXJjaHwxfHxmdXR1cmlzdGljJTIwaHVkJTIwaW50ZXJmYWNlJTIwZWxlbWVudHN8ZW58MHx8fHwxNzY5MDE1ODUyfDA&ixlib=rb-4.1.0&q=85",
+      "grid_overlay": "https://images.pexels.com/photos/28428592/pexels-photo-28428592.jpeg"
+    }
+  },
+  "accessibility": {
+    "contrast_check": "Ensure neon text is large enough or has sufficient contrast against dark backgrounds. Use white for body text, neon only for accents/headings.",
+    "reduced_motion": "Disable scanlines and heavy blurs if prefers-reduced-motion is true."
+  },
+  "instructions_to_main_agent": [
+    "1. INSTALL FONTS: Add the Google Fonts import to index.css immediately.",
+    "2. CONFIGURE TAILWIND: Update tailwind.config.js with the neon colors and extended theme.",
+    "3. GLOBAL STYLES: Apply the 'void' background color and 'text-primary' to the body in index.css.",
+    "4. SHADCN OVERRIDES: When using Shadcn components, strip the 'rounded-md' classes and replace with 'rounded-none' or custom clip-paths for the sci-fi look.",
+    "5. LAYOUT: Implement the Split View immediately. It is the core of the app.",
+    "6. PDF VIEWER: Use a dark-themed PDF viewer wrapper. Invert colors if necessary using CSS filters (filter: invert(1) hue-rotate(180deg)) for the PDF canvas if it's white-only.",
+    "7. TESTING: Add data-testid to all interactive elements (buttons, inputs, upload zones)."
+  ],
+  "universal_guidelines": {
+    "do_not": [
+      "Do NOT use gradients for text unless it's a very large heading.",
+      "Do NOT use rounded corners > 4px. This is a sharp, technical interface.",
+      "Do NOT use white backgrounds anywhere."
+    ],
+    "must_do": [
+      "MUST use the 'Rajdhani' font for all headers.",
+      "MUST add a subtle 'scanline' overlay to the entire app for the retro-future feel (optional toggle).",
+      "MUST ensure the PDF translation view is synchronized (scroll sync)."
+    ]
+  }
+}
